@@ -7,19 +7,57 @@ A local desktop accessibility companion intended to make urgent weather warnings
 ## Intended platform
 Arch Linux, a logged-in KDE Plasma Wayland session, PipeWire + WirePlumber with the PulseAudio compatibility server. Native visual overlays require Qt 6 and KDE LayerShellQt. Other Linux distributions may work but have not been validated. No Windows package or compatibility commitment is included. No administrator/root daemon is required.
 
-## Build
-Prerequisites: Rust stable (source tested with 1.91.1), Cargo, a C++ compiler, CMake, Qt6 Base and LayerShellQt development files; runtime CLI dependencies: `pactl`, `pw-play`, `pw-dump`, `pw-cli`, `notify-send`, GNU `timeout`. Native TLS root CA certificates are required. Review the source and dependency terms before redistribution.
+## Install (recommended)
+Use the prebuilt Arch Linux package from [GitHub Releases](https://github.com/zekesocute/alerts-on-pc/releases) if one is available for your platform. Install the downloaded `.pkg.tar.zst` with `sudo pacman -U /path/to/package.pkg.tar.zst`, then launch **Alerts on PC** from your KDE application menu. The guided installer provisions the two exact audio assets, configures your private location, and requires confirmed diagnostics and explicit enablement before starting the public user service. No build tools are needed with the prebuilt package. Do not install or run two instances for the same PC/configuration.
 
-```sh
+## Manual source build (advanced)
+Use the procedure below only if you intentionally choose to build from source. Stop the existing Alerts on PC service before updating/replacing its binaries; keep independent official alerts enabled. Prerequisites: Rust stable (source tested with 1.91.1), Cargo, a C++ compiler, CMake, Qt6 Base and LayerShellQt development files; runtime CLI dependencies: `pactl`, `pw-play`, `pw-dump`, `pw-cli`, `amixer` (alsa-utils), `notify-send`, GNU `timeout`. Native TLS root CA certificates are required. Review the source and dependency terms before redistribution.
+
+```bash
+(
+set -euo pipefail
+umask 077
+test "$EUID" -ne 0
 cargo build --release --locked
 cmake -S visual -B visual-build -DCMAKE_BUILD_TYPE=Release
 cmake --build visual-build
 install -d -m 755 "$HOME/.local/bin"
 install -m 755 target/release/local-emergency-alert "$HOME/.local/bin/nws-alert"
 install -m 755 visual-build/nws-alert-visual "$HOME/.local/bin/nws-alert-visual"
-install -d -m 700 "$HOME/.config/nws-alert"
-~/.local/bin/nws-alert --setup
+
+base="$HOME/.config/nws-alert"
+assets="packaging/arch/files/usr/share/alerts-on-pc"
+mkdir -p "$HOME/.config"
+if [[ ! -e "$base" && ! -L "$base" ]]; then
+  mkdir -m 700 "$base"
+fi
+[[ -d "$base" && ! -L "$base" && "$(stat -c '%u %a' "$base")" == "$EUID 700" ]]
+[[ "$(realpath "$base")" == "$base" ]]
+
+# Verify the tracked licensed inputs before copying either file.
+sha256sum -c <<EOF
+2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7  $assets/alarm.ogg
+864b0fe1e6141f6c2a0929b27b4544021b599704818eb7e7a8728a8b4af669c4  $assets/diagnostic.wav
+EOF
+for asset in alarm.ogg diagnostic.wav; do
+  # Never replace an existing user file or follow a symlink.
+  if [[ ! -e "$base/$asset" && ! -L "$base/$asset" ]]; then
+    install -m 600 "$assets/$asset" "$base/$asset"
+  fi
+  [[ -f "$base/$asset" && ! -L "$base/$asset" ]]
+  [[ "$(stat -c '%u %a %h' "$base/$asset")" == "$EUID 600 1" ]]
+done
+sha256sum -c <<EOF
+2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7  $base/alarm.ogg
+864b0fe1e6141f6c2a0929b27b4544021b599704818eb7e7a8728a8b4af669c4  $base/diagnostic.wav
+EOF
+if [[ ! -e "$base/config.json" && ! -L "$base/config.json" ]]; then
+  "$HOME/.local/bin/nws-alert" --setup "$base"
+fi
+)
 ```
+
+These checks must succeed before starting the service. If an existing asset has an incorrect hash, mode, owner or link count, stop and resolve it safely rather than replacing it automatically. `alarm.ogg` is required for verified emergency operation; `diagnostic.wav` is independently required for the ordinary routing diagnostic. Neither should be played directly as a setup test; use only the documented diagnostic command.
 
 The guided `--setup` asks for a two-letter U.S. state/territory, your county or equivalent, and a contact identifier. It fetches the current published [NWS county/forecast-zone correlation catalog](https://www.weather.gov/gis/ZoneCounty) through HTTPS. The county is matched on your PC; no address, coordinates, location lookup service or third-party account is required. Choose the correct result, review its county and overlapping public forecast zone codes, and confirm before saving the private configuration. The live API query uses only the county C-code; the forecast-zone IDs are retained locally to validate returned alerts. As the [NWS Geolocation Guide](https://www.weather.gov/media/documentation/docs/NWS_Geolocation.pdf) explains, county queries include both county-based and intersecting zone-based products, unlike zone-only queries which can miss tornado warnings. In regions where an NWS catalog names multiple county subdivisions, the full matching FIPS county and all overlapping public zones are selected to avoid missing warnings. This can alert for parts of neighboring counties. No active alerts are fetched and no sound is played in setup. The command will not overwrite an existing configuration. To change location, stop the service and move the existing config to a private backup, then run setup again. Re-run setup when moving or after relevant NWS zone changes.
 
@@ -65,6 +103,8 @@ systemctl --user enable --now nws-alert.service
 systemctl --user status nws-alert.service
 journalctl --user -u nws-alert.service -n 50
 ```
+**Health check limitation:** `systemctl --user status` and `journalctl` confirm process state and may report failures, but this preview does not currently expose a positive first-accepted NWS receipt or last-success status. A running service is not proof that it has received and validated a fresh alert feed. The first successful receipt is processed internally; when no qualifying alert exists, no audible or visual signal is expected. Do not start a second poller or create a fake warning to test receipt delivery. Keep independent official alerts enabled; treat accepted-feed verification as an outstanding release gate.
+
 You can run manually with `~/.local/bin/nws-alert --run "$(realpath ~/.config/nws-alert)"`, but never run both instances. A private lock prevents duplicate instances sharing the config directory. One active request is attempted every 30 seconds, with 429 Retry-After honored and fallback exponential backoff (60–300 seconds); no API key. The feed is not a guaranteed real-time push service. The service refuses stale/malformed responses, redirects, unverified emergency records, and responses that do not match configured geocode, current effective interval, severity/urgency/certainty and supported hazard types. Watches and advisories do not play the alarm; severe thunderstorm requires Destructive impact, and flash flood requires Considerable/Catastrophic impact. This is an intentionally scoped filter, not all possible emergency alerts.
 
 To stop and roll back: `systemctl --user disable --now nws-alert.service`. If interruption leaves software-muted competing streams, run `~/.local/bin/nws-alert --restore-audio "$(realpath ~/.config/nws-alert)"` while stopped and inspect the mixer. Recovery only attempts restoration for same matching stream identities recorded by the program. Stop the service before replacing binaries, and retain prior known-good versions privately. Remove the service file and executable if uninstalling; retain config only if wanted. Always keep another independent warning channel enabled.
