@@ -14,23 +14,30 @@ jobs:
     container:
       image: archlinux:base-devel
     steps:
+      # The base-devel image may not include Git. Install it before checkout
+      # so actions/checkout creates a real Git repository rather than a REST archive.
+      - name: Install baseline Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed rust cargo cmake gcc qt6-base layer-shell-qt python pipewire pipewire-audio pipewire-pulse wireplumber libpulse alsa-utils libnotify coreutils systemd git
       - name: Checkout exact pushed commit
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install baseline Arch build dependencies
+      - name: Verify checkout and prepare unprivileged builder
         run: |
-          pacman -Syu --noconfirm --needed rust cargo cmake gcc qt6-base layer-shell-qt python pipewire pipewire-audio pipewire-pulse wireplumber libpulse alsa-utils libnotify coreutils systemd git
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
           useradd -m -s /bin/bash builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
+          test "$(runuser -u builder -- git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
       - name: Test, compile, and package
         run: |
           runuser -u builder -- bash -c 'cd "$1" && packaging/arch/build.sh' _ "$GITHUB_WORKSPACE"
       - name: Verify package checksum and source commit
         run: |
-          test "$(cat dist/source-commit.txt)" = "$GITHUB_SHA"
-          (cd dist; sha256sum -c SHA256SUMS)
-          pacman -Qip dist/*.pkg.tar.zst | grep -E 'Architecture.*x86_64$'
+          dist="$GITHUB_WORKSPACE/dist"
+          test "$(cat "$dist/source-commit.txt")" = "$GITHUB_SHA"
+          (cd "$dist"; sha256sum -c SHA256SUMS)
+          pacman -Qip "$dist/"*.pkg.tar.zst | grep -E 'Architecture.*x86_64$'
       - name: Upload build and evidence
         uses: actions/upload-artifact@v4
         with:

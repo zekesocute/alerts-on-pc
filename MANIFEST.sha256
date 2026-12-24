@@ -1,4 +1,4 @@
-9afe4cf96501e7d8dace5f6527bcab8d5dd71784f51de070b9a0ce72f4903eea  ./.github/workflows/arch-release.yml
+da1a774a05c115e880099e6e4edcaa78194cd3bf8defeaf9a49da1b73f8e9252  ./.github/workflows/arch-release.yml
 a1a99cb5ee8ad40ff85f8f6b29f27ef5dc37515d1efb99d62ced866f83387341  ./.gitignore
 a015e4009b5bccdf9ec413342471d41345159a203d4228e8fdd8d69168077121  ./Cargo.lock
 724ebbe3175a4215a396e723bb90dc5bc22254c7024131418ebc16362d3bd52c  ./Cargo.toml
@@ -8,7 +8,7 @@ a015e4009b5bccdf9ec413342471d41345159a203d4228e8fdd8d69168077121  ./Cargo.lock
 64ee00af6e82998199097b640e525dcb0aa882bd5097537e26f7f6ab72c02ec6  ./RELEASE-CHECKLIST.md
 7f65df6d8ce957a6f749e7bfeb4464873b83907ca6d34bd8418b50bb7fa97446  ./config.example.json
 6aa8856945fb772dd0700c26f227658a7d44e5ee3edddf48a2aadf52f94455b9  ./packaging/arch/PKGBUILD
-76c869599861c9bd2142175f3c014704c79f36792553af747cf170f0a338730b  ./packaging/arch/build.sh
+3c910410430cb189df15d85c6438788940ef10b50901d8e8d5ec8dab825f8b4c  ./packaging/arch/build.sh
 0c949e67de62969c97e1ca5872c31bbd7f44d3f9166e3c7b88be6085e070f683  ./packaging/arch/files/usr/bin/alerts-on-pc-setup
 482dda76f00d27042b2dd7a5dd3cdcbe7237bf21fe66f8bf24babfd1c0c85072  ./packaging/arch/files/usr/lib/systemd/user/alerts-on-pc.service
 1102596424990c7bec6c7c01e4cd7311ddfcf48c2b29e3f735e4ce45e88dda8e  ./packaging/arch/files/usr/share/alerts-on-pc/INSTALL.txt

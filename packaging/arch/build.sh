@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(realpath "$(dirname "$0")/../..")"
+# Capture checkout provenance before any build or packaging directory changes.
+source_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+[[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
+[[ -z "${GITHUB_SHA:-}" || "$source_commit" == "$GITHUB_SHA" ]]
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR="$work/target"
@@ -33,5 +37,5 @@ dest="$repo/dist";mkdir -p "$dest"
 cp "$work/"*.pkg.tar.zst "$dest/"
 cp "$work/ldd.txt" "$dest/"
 pacman -Q > "$dest/build-packages.txt"
-git rev-parse HEAD > "$dest/source-commit.txt"
+printf '%s\n' "$source_commit" > "$dest/source-commit.txt"
 (cd "$dest";sha256sum *.pkg.tar.zst > SHA256SUMS)
