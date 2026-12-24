@@ -2,7 +2,12 @@
 set -euo pipefail
 repo="$(realpath "$(dirname "$0")/../..")"
 # Capture checkout provenance before any build or packaging directory changes.
-source_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+if [[ -n "${GITHUB_WORKSPACE:-}" && "$(realpath "$GITHUB_WORKSPACE")" == "$repo" ]]; then
+  # Command-scoped exception for the exact controlled CI workspace only.
+  source_commit="$(git -c safe.directory="$repo" -C "$repo" rev-parse --verify HEAD)"
+else
+  source_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+fi
 [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]
 [[ -z "${GITHUB_SHA:-}" || "$source_commit" == "$GITHUB_SHA" ]]
 work="$(mktemp -d)"

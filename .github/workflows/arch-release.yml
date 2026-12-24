@@ -25,10 +25,10 @@ jobs:
           persist-credentials: false
       - name: Verify checkout and prepare unprivileged builder
         run: |
-          test "$(git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(git -c safe.directory="$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
           useradd -m -s /bin/bash builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
-          test "$(runuser -u builder -- git -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(runuser -u builder -- git -c safe.directory="$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE" rev-parse --verify HEAD)" = "$GITHUB_SHA"
       - name: Test, compile, and package
         run: |
           runuser -u builder -- bash -c 'cd "$1" && packaging/arch/build.sh' _ "$GITHUB_WORKSPACE"
