@@ -15,3 +15,5 @@
 - [x] Location setup can resolve official county/forecast-zone catalog with an explicit choice and private non-overwriting config.
 - [ ] Verify guided interactive setup on a clean installation with network access; ensure the chosen county and zones are correct.
 - [x] County-only query tested; county polygon warnings and non-polygon watches retained, intersecting forecast zones included, unrelated/contradictory geocodes rejected.
+- [x] Setup audio diagnostics perform no stream muting or restoration and yield to other Alarm-role streams; fixture tests cover foreign and concurrent diagnostic alarms.
+- [ ] Test the configured non-imitative local WAV on actual selected output hardware, without disabling independent alerts. This diagnostic does not certify genuine-warning exclusivity.

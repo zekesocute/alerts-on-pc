@@ -140,8 +140,8 @@ fn route_ready(mute:&[u8],volume:&[u8])->bool {
 }
 // The alert is its own Alarm role. The Notification role was independently
 // muted by the desktop despite an unmuted sink and successful player exit.
-fn alarm_props(name:&str)->String{
- format!(r#"{{ application.name = "Local Weather Alert" application.id = "org.nwsalert.local" node.name = "{}" node.dont-reconnect = true }}"#,name)
+fn alarm_props_for(name:&str,app_id:&str)->String{
+ format!(r#"{{ application.name = "Local Weather Alert" application.id = "{}" node.name = "{}" node.dont-reconnect = true }}"#,app_id,name)
 }
 pub(super) fn valid_sink_name(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'|b':'))}
 fn volume_positive(sink:&Value)->bool{
@@ -171,7 +171,7 @@ fn output_targets()->io::Result<Vec<String>>{
  if targets.is_empty(){return Err(io::ErrorKind::NotConnected.into())}
  Ok(targets)
 }
-fn graph_ready_for(doc:&Value,target:&str,stream:&str)->bool{
+fn graph_ready_for_app(doc:&Value,target:&str,stream:&str,app_id:&str)->bool{
  let Some(rows)=doc.as_array()else{return false};
  let mut sink=None;let mut alarm=None;
  for row in rows{
@@ -181,7 +181,7 @@ fn graph_ready_for(doc:&Value,target:&str,stream:&str)->bool{
    if !n["params"]["Props"].as_array().is_some_and(|a|a.iter().any(|x|x["mute"]==false&&x["softMute"]!=true&&x["volume"].as_f64().is_some_and(|v|v>0.)&&x["channelVolumes"].as_array().is_some_and(|a|a.iter().any(|v|v.as_f64().is_some_and(|v|v>0.))))){return false}
    sink=row["id"].as_u64();
   }
-  if props["node.name"]==stream&&props["application.id"]=="org.nwsalert.local"&&props["media.role"]=="Alarm"{
+  if props["node.name"]==stream&&props["application.id"]==app_id&&props["media.role"]=="Alarm"{
    if alarm.is_some()||n["state"]!="running"{return false}
    let good=n["params"]["Props"].as_array().is_some_and(|a|a.iter().any(|x|x["mute"]==false&&x["softMute"]!=true&&x["volume"].as_f64().is_some_and(|v|v>=0.99)&&x["channelVolumes"].as_array().is_some_and(|a|a.iter().any(|y|y.as_f64().is_some_and(|v|v>0.)))));
    if !good{return false}
@@ -192,17 +192,41 @@ fn graph_ready_for(doc:&Value,target:&str,stream:&str)->bool{
  let links=rows.iter().filter(|x|x["type"]=="PipeWire:Interface:Link"&&x["info"]["output-node-id"].as_u64()==Some(alarm)).collect::<Vec<_>>();
  !links.is_empty()&&links.iter().all(|l|l["info"]["input-node-id"].as_u64()==Some(sink)&&l["info"]["state"]=="active")
 }
+#[cfg(test)]fn alarm_props(name:&str)->String{alarm_props_for(name,"org.nwsalert.local")}
+#[cfg(test)]fn graph_ready_for(doc:&Value,target:&str,stream:&str)->bool{graph_ready_for_app(doc,target,stream,"org.nwsalert.local")}
 #[cfg(test)]fn graph_ready(doc:&Value,target:&str)->bool{graph_ready_for(doc,target,"nws-alert-local")}
 struct ActiveOutput{child:Child,target:String,stream:String,start:Instant,verified:bool}
 impl Drop for ActiveOutput{fn drop(&mut self){if self.child.try_wait().ok().flatten().is_none(){let _=self.child.kill();let _=self.child.wait();}}}
-fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration)->io::Result<()>{
- let mut exclusive=exclusive::Exclusive::new(base);
- let mut isolated=exclusive::graph().is_some_and(|v|exclusive.ensure(&v));
- // Open each independently before waiting for any route. All are fed from
- // the same immutable alert file; failure of one can never stop its siblings.
+// A setup diagnostic never issues any soft-mute or restoration operations.
+// It yields to every other Alarm-role stream, including a genuine warning
+// from a differently installed application or private instance.
+const REAL_APP:&str="org.nwsalert.local";
+const TEST_APP:&str="org.nwsalert.local.diagnostic";
+fn diagnostic_clear(doc:&Value,own:&[String])->bool {
+ let Some(rows)=doc.as_array()else{return false};
+ !rows.iter().any(|n|{
+  let p=&n["info"]["props"];
+  n["type"]=="PipeWire:Interface:Node"&&p["media.class"]=="Stream/Output/Audio"&&
+    p["media.role"].as_str().is_some_and(|s|s.eq_ignore_ascii_case("Alarm"))&&
+    !(p["application.id"]==TEST_APP&&p["node.name"].as_str().is_some_and(|s|own.iter().any(|x|x==s)))
+ })
+}
+fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration,is_test:bool)->io::Result<()>{
+ let app=if is_test{TEST_APP}else{REAL_APP};
+ let streams:Vec<_>=targets.iter().enumerate().map(|(i,_)|if is_test{format!("nws-alert-diagnostic-{}-{i}",std::process::id())}else{format!("nws-alert-local-{i}")}).collect();
+ // No Exclusive object is constructed in diagnostic mode: no mute ledger,
+ // recover, ensure, finish, or Drop method can modify competing audio.
+ let mut exclusive=if is_test{None}else{Some(exclusive::Exclusive::new(base))};
+ let mut isolated=exclusive.as_mut().is_none_or(|e|exclusive::graph().is_some_and(|v|e.ensure(&v)));
+ if is_test&&!exclusive::graph().is_some_and(|v|diagnostic_clear(&v,&streams)){
+  return Err(io::Error::new(io::ErrorKind::Interrupted,"Another alarm is present or audio graph is unavailable; diagnostic not started"))
+ }
  let mut children=Vec::new();
  for (i,target) in targets.iter().enumerate(){
-  let stream=format!("nws-alert-local-{i}");let props=alarm_props(&stream);
+  if is_test&&!exclusive::graph().is_some_and(|v|diagnostic_clear(&v,&streams)){
+   drop(children);return Err(io::Error::new(io::ErrorKind::Interrupted,"Diagnostic yielded to another alarm or unavailable audio graph"))
+  }
+  let stream=streams[i].clone();let props=alarm_props_for(&stream,app);
   match Command::new("/usr/bin/pw-play").args(["--media-role=Alarm","--volume=1.0","--target",target,"--properties",&props]).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
    Ok(child)=>children.push(ActiveOutput{child,target:target.clone(),stream,start:Instant::now(),verified:false}),
    Err(_)=>eprintln!("Local emergency warning: one output could not start"),
@@ -211,9 +235,12 @@ fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration)->io::
  let mut complete=0usize;
  while !children.is_empty(){
   let graph=exclusive::graph();
-  if let Some(v)=graph.as_ref(){if !exclusive.ensure(v){isolated=false;}}else{isolated=false;}
-  // Independent per-output graph and lifecycle validation. No successful
-  // route is terminated merely because another is unavailable.
+  if is_test&&!graph.as_ref().is_some_and(|v|diagnostic_clear(v,&streams)){
+   drop(children);return Err(io::Error::new(io::ErrorKind::Interrupted,"Diagnostic yielded to another alarm or unavailable audio graph"))
+  }
+  if let Some(e)=exclusive.as_mut(){
+   if let Some(v)=graph.as_ref(){if !e.ensure(v){isolated=false;}}else{isolated=false;}
+  }
   children.retain_mut(|r|{
    let elapsed=r.start.elapsed();
    match r.child.try_wait(){
@@ -222,27 +249,28 @@ fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration)->io::
    }
    if elapsed>duration+Duration::from_secs(5){return false}
    if let Some(doc)=graph.as_ref(){
-    if graph_ready_for(doc,&r.target,&r.stream){r.verified=true}
+    if graph_ready_for_app(doc,&r.target,&r.stream,app){r.verified=true}
     else if elapsed>Duration::from_secs(2)&&elapsed<duration.saturating_sub(Duration::from_secs(1)){return false}
    }
    true
   });
   if !children.is_empty(){std::thread::sleep(Duration::from_millis(150));}
  }
- if !exclusive.finish(){eprintln!("Local emergency warning: audio restoration pending");return Err(io::ErrorKind::Other.into())}
- eprintln!("Local emergency warning: verified audio routes {complete}/{}",targets.len());
+ if let Some(e)=exclusive.as_mut(){if !e.finish(){eprintln!("Local emergency warning: audio restoration pending");return Err(io::ErrorKind::Other.into())}}
+ eprintln!("{}: verified audio routes {complete}/{}",if is_test{"Local audio setup test (no emergency)"}else{"Local emergency warning"},targets.len());
  if complete>0&&isolated{Ok(())}else{Err(io::ErrorKind::NotConnected.into())}
 }
+
 fn play(base:&Path,event:&str)->io::Result<()>{
  let is_test=event.starts_with("SETUP TEST");
  let title=if is_test{"Audio setup test — NO EMERGENCY"}else{"Emergency weather warning"};
- let _=Command::new("/usr/bin/timeout").args(["3s","/usr/bin/notify-send","--urgency=critical","--app-name=NWS Alert",title,event]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+ if is_test {eprintln!("{title}: diagnostic will not mute any stream");}else{let _=Command::new("/usr/bin/timeout").args(["3s","/usr/bin/notify-send","--urgency=critical","--app-name=NWS Alert",title,event]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();}
  let targets=output_targets()?;
  let bytes=sound(base)?;
  let duration=Duration::from_secs_f64((bytes.len()-44) as f64/96000.);
  let path=base.join(format!(".nws-alert-{}.wav",std::process::id()));
  let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
- let result=(||{f.write_all(&bytes)?;f.flush()?;drop(f);checked_play(&path,&targets,base,duration)})();
+ let result=(||{f.write_all(&bytes)?;f.flush()?;drop(f);checked_play(&path,&targets,base,duration,is_test)})();
  let _=fs::remove_file(path);result
 }
 
@@ -335,3 +363,15 @@ mod tests {
 }
 
 #[test] fn invalid_wav_rejected_without_audio(){assert!(validate_wav(&[]).is_err());assert!(validate_wav(&[0;44]).is_err());}
+
+#[test]fn diagnostics_yield_to_foreign_alarms_without_muting(){
+ let node=|name:&str,app:&str,role:&str|serde_json::json!({"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"media.class":"Stream/Output/Audio","node.name":name,"application.id":app,"media.role":role}}});
+ let own=vec!["nws-alert-diagnostic-fixture-0".to_string()];
+ let ours=node(&own[0],TEST_APP,"Alarm");
+ let media=node("regular-playback","music-app","Music");
+ assert!(diagnostic_clear(&serde_json::json!([ours.clone(),media.clone()]),&own));
+ assert!(!diagnostic_clear(&serde_json::json!([ours.clone(),node("other-warning",REAL_APP,"Alarm")]),&own));
+ assert!(!diagnostic_clear(&serde_json::json!([ours.clone(),node("other-warning","foreign.application","alarm")]),&own));
+ assert!(!diagnostic_clear(&serde_json::json!([ours.clone(),node("another-diagnostic",TEST_APP,"Alarm")]),&own));
+ assert!(!diagnostic_clear(&serde_json::Value::Null,&own));
+}
