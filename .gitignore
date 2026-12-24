@@ -1,0 +1,11 @@
+/target/
+/visual-build/
+config.json
+alarm.wav
+visual-enable.json
+*.pem
+*.key
+*.log
+*seen*.json
+*restore*.json
+instance.lock

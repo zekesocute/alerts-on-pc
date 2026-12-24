@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(DenEmergencyVisual LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+find_package(Qt6 REQUIRED COMPONENTS Gui)
+find_package(LayerShellQt REQUIRED)
+add_executable(nws-alert-visual main.cpp)
+target_link_libraries(nws-alert-visual PRIVATE Qt6::Gui LayerShellQt::Interface)

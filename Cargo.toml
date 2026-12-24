@@ -1,0 +1,13 @@
+[package]
+name="local-emergency-alert"
+version="0.1.0"
+edition="2024"
+license="MIT"
+[dependencies]
+serde_json={version="=1.0.154",features=["raw_value"]}
+httpdate="=1.0.3"
+libc="=0.2.191"
+regex="=1.11.1"
+serde="=1.0.229"
+ring="=0.17.14"
+reqwest={version="=0.12.28",default-features=false,features=["blocking","rustls-tls-native-roots"]}
