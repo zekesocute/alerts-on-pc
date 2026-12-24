@@ -19,10 +19,10 @@ done
 cp -a packaging/arch/files "$work/staging"
 [[ "$(sha256sum "$work/staging/usr/share/alerts-on-pc/alarm.ogg" | cut -d' ' -f1)" == 2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7 ]]
 [[ "$(sha256sum "$work/staging/usr/share/alerts-on-pc/diagnostic.wav" | cut -d' ' -f1)" == 864b0fe1e6141f6c2a0929b27b4544021b599704818eb7e7a8728a8b4af669c4 ]]
-install -m755 "$work/target/release/local-emergency-alert" "$work/staging/usr/bin/alerts-on-pc"
-install -m755 "$work/visual/nws-alert-visual" "$work/staging/usr/lib/alerts-on-pc/nws-alert-visual"
-install -m644 LICENSE "$work/staging/usr/share/licenses/alerts-on-pc/MIT.txt"
-install -m644 DEPENDENCIES.md "$work/staging/usr/share/licenses/alerts-on-pc/DEPENDENCIES.md"
+install -Dm755 "$work/target/release/local-emergency-alert" "$work/staging/usr/bin/alerts-on-pc"
+install -Dm755 "$work/visual/nws-alert-visual" "$work/staging/usr/lib/alerts-on-pc/nws-alert-visual"
+install -Dm644 LICENSE "$work/staging/usr/share/licenses/alerts-on-pc/MIT.txt"
+install -Dm644 DEPENDENCIES.md "$work/staging/usr/share/licenses/alerts-on-pc/DEPENDENCIES.md"
 cargo metadata --locked --format-version 1 > "$work/metadata.json"
 python packaging/arch/licenses.py "$work/metadata.json" "$work/staging/usr/share/licenses/alerts-on-pc/crates"
 bash -n "$work/staging/usr/bin/alerts-on-pc-setup"
