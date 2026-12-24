@@ -1,0 +1,16 @@
+[Unit]
+Description=Alerts on PC (local NWS companion)
+After=graphical-session.target pipewire.service wireplumber.service
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/alerts-on-pc --run %h/.config/nws-alert
+ExecStopPost=/usr/bin/alerts-on-pc --restore-audio %h/.config/nws-alert
+Restart=on-failure
+RestartSec=30s
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target

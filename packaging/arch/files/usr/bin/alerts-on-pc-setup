@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+base="$HOME/.config/nws-alert"
+unit=alerts-on-pc.service
+if [[ ${1:-} == --help ]]; then
+ printf 'Alerts on PC Setup\nRun without arguments from your app launcher or terminal.\n--stop: stop and disable only Alerts on PC (keeps its configuration).\n'
+ exit 0
+fi
+if [[ ${1:-} == --stop ]]; then
+ systemctl --user disable --now "$unit"
+ exit 0
+fi
+if [[ $# != 0 || $EUID == 0 || ! -t 0 || ! -t 1 ]];then printf 'Run setup as your normal user in a terminal.\n' >&2;exit 1;fi
+printf '\nAlerts on PC — local severe weather companion\n\n'
+cat <<'TERMS'
+This app is experimental, independent of NWS/FCC, and cannot guarantee delivery.
+Keep official emergency alerts enabled and another independent warning source.
+Only official county-level data is checked, not your exact address.
+An outage, sleep, device mute, routing failure or a software problem may suppress alerts.
+During a real qualifying warning, other playback may be temporarily muted.
+Actual qualifying warnings use the exact AOSP attention recording, subject to verified actual qualifying NWS warning, impact tags and compatible optional WEA metadata.
+The separate KDE Ocean routing diagnostic is NOT the official sound. Never use the official recording outside verified genuine warning operation.
+This software is not an official WEA receiver; its copyright license does not establish legal authority to use the signal.
+Keep your listening volume comfortable; confirm audibility on each selected device.
+Your selected zones and contact are sent to NWS only.
+TERMS
+read -r -p 'I understand and agree to this setup [type AGREE]: ' agreement
+[[ "$agreement" == AGREE ]] || { echo 'Cancelled; no changes made.'; exit 0; }
+mkdir -p "$HOME/.config"
+if [[ -e "$base" || -L "$base" ]]; then
+ [[ -d "$base" && ! -L "$base" && "$(stat -c '%u %a' "$base")" == "$EUID 700" ]] || { echo 'Unsafe or nonprivate config directory; refusing.' >&2; exit 1; }
+else
+ mkdir -m 700 "$base"
+fi
+base="$(realpath "$base")"
+if [[ ! -e "$base/config.json" && ! -L "$base/config.json" ]]; then
+ /usr/bin/alerts-on-pc --setup "$base"
+fi
+[[ -f "$base/config.json" && ! -L "$base/config.json" && "$(stat -c '%u %a' "$base/config.json")" == "$EUID 600" ]] || { echo 'Location is not configured; service remains disabled.';exit 1; }
+# Exact files only; never take the emergency file as a diagnostic input.
+for asset in alarm.ogg diagnostic.wav; do
+ if [[ ! -e "$base/$asset" && ! -L "$base/$asset" ]]; then
+  install -m 600 "/usr/share/alerts-on-pc/$asset" "$base/$asset"
+ fi
+ [[ -f "$base/$asset" && ! -L "$base/$asset" && "$(stat -c '%u %a' "$base/$asset")" == "$EUID 600" ]] || { echo 'Invalid private audio asset; refusing.';exit 1; }
+done
+[[ "$(sha256sum "$base/alarm.ogg" | cut -d' ' -f1)" == 2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7 ]] || { echo 'AOSP recording integrity mismatch; refusing.';exit 1; }
+[[ "$(sha256sum "$base/diagnostic.wav" | cut -d' ' -f1)" == 864b0fe1e6141f6c2a0929b27b4544021b599704818eb7e7a8728a8b4af669c4 ]] || { echo 'Ordinary diagnostic integrity mismatch; refusing.';exit 1; }
+# The existing source deliberately requires user ownership of its verified visual helper.
+# Install a private copy using the packaged binary and exact SHA256 manifest.
+# Never replace it while this public service is running.
+if systemctl --user is-active --quiet "$unit";then
+ echo 'Alerts on PC is already running. Stop it with alerts-on-pc-setup --stop before a setup/upgrade.'
+ exit 0
+fi
+install -m 700 /usr/lib/alerts-on-pc/nws-alert-visual "$base/nws-alert-visual"
+python - "$base" <<'PY'
+import hashlib, json, os, pathlib, sys
+base=pathlib.Path(sys.argv[1])
+helper=base/'nws-alert-visual'
+binary=pathlib.Path('/usr/bin/alerts-on-pc')
+h=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+data={'enabled':True,'scope':'verified-actual-warning-visual-only','binary':str(helper),'visual_sha256':h(helper),'source_sha256':h(binary)}
+tmp=base/'visual-enable.setup.tmp'
+f=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+with os.fdopen(f,'w') as out:json.dump(data,out)
+os.replace(tmp,base/'visual-enable.json')
+PY
+read -r -p 'Ready for the separate ordinary audio routing diagnostic on eligible outputs? [y/N]: ' ready
+[[ "$ready" =~ ^[Yy]$ ]] || { echo 'No test; service remains disabled.';exit 0; }
+if ! /usr/bin/alerts-on-pc --test-audio "$base";then
+ echo 'Audio diagnostic failed or yielded to another alarm. Service remains disabled.'
+ exit 1
+fi
+read -r -p 'Did you hear the ordinary diagnostic clearly at a comfortable level on all intended outputs? [y/N]: ' heard
+[[ "$heard" =~ ^[Yy]$ ]] || { echo 'Do not rely on this app yet. Service remains disabled.';exit 0; }
+read -r -p 'Preview the silent all-monitor overlay? [y/N]: ' preview
+if [[ "$preview" =~ ^[Yy]$ ]]; then
+ QT_QPA_PLATFORM=wayland "$base/nws-alert-visual" --silent-diagnostic || { echo 'Visual preview failed; service remains disabled.';exit 1; }
+ read -r -p 'Did the overlay appear on every intended display? [y/N]: ' seen
+ [[ "$seen" =~ ^[Yy]$ ]] || { echo 'Visual setup not confirmed; service remains disabled.';exit 0; }
+else
+ echo 'Visual verification deferred; service remains disabled.'
+ exit 0
+fi
+read -r -p 'Enable Alerts on PC now and at future desktop logins? [y/N]: ' enable
+[[ "$enable" =~ ^[Yy]$ ]] || { echo 'Service remains disabled.';exit 0; }
+# This is the public unit only, not the owner’s separate private service.
+systemctl --user daemon-reload
+systemctl --user enable --now "$unit"
+systemctl --user is-active "$unit"
+echo 'Alerts on PC is running. Keep official alerts enabled too.'

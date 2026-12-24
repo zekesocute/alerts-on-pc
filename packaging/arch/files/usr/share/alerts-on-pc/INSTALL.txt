@@ -1,0 +1,29 @@
+Alerts on PC — installable developer preview for Arch x86-64, KDE Plasma Wayland.
+Install with pacman -U <package.pkg.tar.zst>. Dependencies are resolved by pacman;
+no compiler, Cargo, CMake, or audio editing tools are needed on end-user systems.
+
+Launch Alerts on PC from the desktop application menu and follow the prompts.
+The setup accepts county and state, installs the exact original AOSP recording and separate licensed ordinary routing
+diagnostic, tests only the diagnostic at comfortable volume,
+and checks the silent visual overlay. It never enables the service before your
+explicit agreement, physical confirmation and final enable approval.
+The public diagnostic does not mute competing audio and yields to other alarm
+streams; genuine verified warnings temporarily isolate other non-alarm playback.
+The AOSP recording is not played during setup or any diagnostic. Audible confirmation
+Optional WEAHandling may be omitted on documented qualifying NWS warning types; incompatible or blocked metadata is rejected.
+of a distinct diagnostic is not confirmation of official recording audibility.
+Physical audibility and all monitor/fullscreen behavior cannot be guaranteed.
+Keep official emergency alerts enabled and an independent warning source.
+Setup stores only a private user configuration, local alarm copy, visual helper
+copy/manifest and deduplication state. It does not send location to a website.
+
+Stop safely with alerts-on-pc-setup --stop before updating or uninstalling.
+Then sudo pacman -R alerts-on-pc. The private configuration remains in
+~/.config/nws-alert; remove only if no further use is intended, after a backup.
+Run setup again after updating the binary because the native visual helper
+manifest hashes both executables. No service is enabled by the package itself.
+
+Audio: unmodified AOSP recording (Apache-2.0; verified warnings only), plus separate KDE Ocean ordinary diagnostic (CC-BY-SA-4.0). See /usr/share/licenses/alerts-on-pc/ for attribution and license texts. Not an official WEA receiver. Legal authorization and physical audibility are not certified.
+Source developer preview and build instructions: https://github.com/zekesocute/alerts-on-pc
+
+HDMI/DP routes require per-PCM jack and valid ELD confirmation. Phantom and ambiguous display routes are excluded; test audibility separately.

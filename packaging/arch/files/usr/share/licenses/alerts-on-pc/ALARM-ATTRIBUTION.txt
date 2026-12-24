@@ -1,0 +1,8 @@
+Ordinary desktop alarm (not WEA or EAS)
+Source: KDE Ocean Sound Theme, alarm-clock-elapsed.oga, version 6.8.4.
+Copyright (c) 2023 Guilherme Marçal Silva <guimarcalsilva@gmail.com>.
+Source project: https://invent.kde.org/plasma/ocean-sound-theme
+Source per-file SPDX declaration: CC-BY-SA-4.0 (included as alarm-source.license).
+Original sound is included as alarm-source.oga. Adapted diagnostic.wav repeats/truncates the original to 16 seconds, decoded to mono 48 kHz signed 16-bit PCM and gain-adjusted to a conservative maximum -3 dBFS peak (maximum positive gain 6 dB). No new tone was generated.
+Both source and adaptation are licensed CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/ (full legal text included).
+The copyright and license apply to these audio files, not the MIT-licensed application. No affiliation or endorsement implied.

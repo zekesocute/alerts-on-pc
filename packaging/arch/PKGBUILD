@@ -1,0 +1,12 @@
+pkgname=alerts-on-pc
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Local NWS severe weather companion developer preview for KDE Wayland'
+arch=('x86_64')
+url='https://github.com/zekesocute/alerts-on-pc'
+license=('MIT' 'Apache-2.0' 'CC-BY-SA-4.0')
+depends=('glibc' 'gcc-libs' 'qt6-base' 'layer-shell-qt' 'pipewire' 'pipewire-audio' 'pipewire-pulse' 'wireplumber' 'libpulse' 'alsa-utils' 'libnotify' 'coreutils' 'systemd' 'python')
+options=('!strip' '!debug')
+package(){
+ cp -a "$startdir/staging/." "$pkgdir/"
+}

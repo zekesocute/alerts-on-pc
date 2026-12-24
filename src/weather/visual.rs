@@ -53,19 +53,17 @@ fn parameter<'a>(p:&'a Value,key:&str)->Result<Option<&'a Vec<Value>>,()>{
 fn exact_parameter(p:&Value,key:&str,want:&str)->bool{
  parameter(p,key).ok().flatten().is_some_and(|a|a.iter().all(|v|v.as_str().is_some_and(|s|s.trim().eq_ignore_ascii_case(want))))
 }
-fn wea_visual(p:&Value)->bool{
- // Affirmative WEA handling is required even for an otherwise eligible
- // audio event; missing, malformed or contradictory routing is silent.
- if !exact_parameter(p,"WEAHandling","Imminent Threat"){return false}
+fn channels_unblocked(p:&Value)->bool{
+ if p.get("parameters").is_none(){return true}
  match parameter(p,"BLOCKCHANNEL"){
-  Err(())=>return false,
-  Ok(Some(a))=>if a.iter().any(|v|v.as_str().is_none_or(|s|{
+  Err(())=>false,
+  Ok(Some(a))=>!a.iter().any(|v|v.as_str().is_none_or(|s|{
    let s=s.trim();s.eq_ignore_ascii_case("CMAS")||!["EAS","NWEM","PUBLIC"].iter().any(|x|s.eq_ignore_ascii_case(x))
-  })){return false},
-  Ok(None)=>{}
+  })),
+  Ok(None)=>true
  }
- // Reapply stricter impact tag shape only for visual. Audio gate remains
- // independently gated by the relevant impact threshold.
+}
+fn impact_allowed(p:&Value)->bool{
  match p["event"].as_str(){
   Some("Snow Squall Warning")=>exact_parameter(p,"snowSquallImpact","SIGNIFICANT"),
   Some("Severe Thunderstorm Warning")=>exact_parameter(p,"thunderstormDamageThreat","DESTRUCTIVE"),
@@ -73,6 +71,14 @@ fn wea_visual(p:&Value)->bool{
   Some(_)=>true,
   None=>false
  }
+}
+pub(super) fn wea_visual(p:&Value)->bool{
+ // NWS identifies WEA-warning types and impact tags. WEAHandling is optional
+ // in direct CAP; explicit incompatible, contradictory, or malformed data
+ // fail closed. This is local event qualification, not proof of WEA delivery.
+ let marker=p.get("parameters").is_none()||parameter(p,"WEAHandling")==Ok(None)||
+    exact_parameter(p,"WEAHandling","Imminent Threat");
+ marker&&channels_unblocked(p)&&impact_allowed(p)
 }
 fn rows(doc:&Value,checked:f64)->Vec<Row>{
  emergency::candidates(doc,checked).into_iter().filter_map(|(p,id,refs)|{
@@ -83,9 +89,9 @@ fn rows(doc:&Value,checked:f64)->Vec<Row>{
   Some((id,refs,emergency::tier(p),json!({"title":title,"instruction":instruction,"checked_ms":(checked*1000.) as i64,"expires_ms":(end*1000.) as i64})))
  }).collect()
 }
-// A WEA eligibility indication applies to this CAP message, not retroactive
-// cancellation of an already exposed warning. Unmarked same-event updates
-// establish hashed reference identity only; never a new/extended lease.
+// A qualifying current update can extend a visual lease. Explicitly blocked
+// or otherwise ineligible updates establish reference identity only; they
+// never create or extend a lease.
 type Link=(String,String,Vec<String>);
 struct Receipt{rows:Vec<Row>,links:Vec<Link>,cancels:Vec<(String,Vec<String>)>}
 fn digest_id(s:&str)->String{ring::digest::digest(&ring::digest::SHA256,s.as_bytes()).as_ref().iter().map(|b|format!("{b:02x}")).collect()}
@@ -244,7 +250,7 @@ mod tests{
     json!({"WEAHandling":["Imminent Threat"],"BLOCKCHANNEL":["UNKNOWN"]}),
     json!({"WEAHandling":["Imminent Threat"],"weahandling":["Public Safety"]})]{
    raw["features"][0]["properties"]["parameters"]=params;
-   assert!(rows(&raw,now).is_empty());assert_eq!(emergency::candidates(&raw,now).len(),1); // legacy audio unchanged
+   let p=&raw["features"][0]["properties"];let allowed=parameter(p,"WEAHandling")==Ok(None);assert_eq!(wea_visual(p),allowed);assert_eq!(rows(&raw,now).len(),usize::from(allowed));assert_eq!(emergency::candidates(&raw,now).len(),1);
   }
   raw["features"][0]["properties"]["event"]=json!("Snow Squall Warning");
   raw["features"][0]["properties"]["parameters"]=positive.clone();assert!(rows(&raw,now).is_empty());assert_eq!(emergency::candidates(&raw,now).len(),1);

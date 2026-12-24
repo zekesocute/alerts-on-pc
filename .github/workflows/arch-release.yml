@@ -1,0 +1,67 @@
+name: Build and publish named Arch developer preview
+on:
+  push:
+    branches:
+      - release/arch-preview-v0.1.0
+permissions:
+  contents: read
+concurrency:
+  group: arch-preview-v0.1.0
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Checkout exact pushed commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install baseline Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed rust cargo cmake gcc qt6-base layer-shell-qt python pipewire pipewire-audio pipewire-pulse wireplumber libpulse alsa-utils libnotify coreutils systemd git
+          useradd -m -s /bin/bash builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+      - name: Test, compile, and package
+        run: |
+          runuser -u builder -- bash -c 'cd "$1" && packaging/arch/build.sh' _ "$GITHUB_WORKSPACE"
+      - name: Verify package checksum and source commit
+        run: |
+          test "$(cat dist/source-commit.txt)" = "$GITHUB_SHA"
+          (cd dist; sha256sum -c SHA256SUMS)
+          pacman -Qip dist/*.pkg.tar.zst | grep -E 'Architecture.*x86_64$'
+      - name: Upload build and evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: alerts-on-pc-arch-x86_64
+          path: dist/
+  publish-preview:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/arch-preview-v0.1.0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: alerts-on-pc-arch-x86_64
+          path: dist/
+      - name: Publish one immutable named prerelease, never stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+          TAG: v0.1.0-arch-preview
+        run: |
+          set -euo pipefail
+          test "$(cat dist/source-commit.txt)" = "$COMMIT"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/release/arch-preview-v0.1.0" --jq .object.sha)" = "$COMMIT"
+          (cd dist;sha256sum -c SHA256SUMS)
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Named prerelease already exists; refusing overwrite"; exit 1
+          fi
+          if existing="$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha 2>/dev/null)"; then
+            test "$existing" = "$COMMIT"
+          fi
+          gh release create "$TAG" dist/*.pkg.tar.zst dist/SHA256SUMS dist/source-commit.txt dist/build-packages.txt dist/ldd.txt --repo "$GH_REPO" --target "$COMMIT" --prerelease --title "Alerts on PC v0.1.0 — Arch Linux developer preview" --notes "Prebuilt baseline Arch x86-64 package for KDE Wayland. Developer preview; not an official WEA receiver or certified emergency system. Keep independent official alert sources. No Windows support or universal hardware audibility claim. Install with pacman -U and follow the guided setup."

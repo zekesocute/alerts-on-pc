@@ -145,8 +145,8 @@ pub(super) fn run()->io::Result<()> {
  let meta=lock.metadata()?;
  if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}||meta.nlink()!=1||meta.mode()&0o777!=0o600||unsafe{libc::flock(lock.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err(invalid())}
  if mode=="--restore-audio" {return if exclusive::recover(&base){Ok(())}else{Err(io::ErrorKind::Other.into())}}
- emergency::validate_sound(&base)?;
  if mode=="--test-audio" {if exclusive::pending(&base){return Err(io::Error::new(io::ErrorKind::Interrupted,"Audio restoration is pending; diagnostic refused"))}return emergency::test_audio(&base)}
+ emergency::validate_sound(&base)?;
  let client=reqwest::blocking::Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).no_proxy().pool_max_idle_per_host(0).timeout(Duration::from_secs(12)).build().map_err(|_|invalid())?;
  let mut alarm=emergency::Alarm::new(&base)?;let visual=visual::Visual::new(&base);let mut fallback=Duration::from_secs(60);
  loop {

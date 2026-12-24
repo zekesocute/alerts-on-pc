@@ -1,0 +1,8 @@
+{
+  "source": "https://android.googlesource.com/platform/packages/apps/CellBroadcastReceiver/+/17f1a4acf0db7133581f006498a511266e58ee57/res/raw/default_tone.ogg",
+  "commit": "17f1a4acf0db7133581f006498a511266e58ee57",
+  "git_blob": "4963abd649fe439082e58c121b638a80b1466896",
+  "sha256": "2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7",
+  "license": "Apache-2.0 (AOSP Android.bp default_applicable_licenses: Android-Apache-2.0)",
+  "usage": "verified emergencies only; playback not performed"
+}

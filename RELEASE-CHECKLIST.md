@@ -17,3 +17,9 @@
 - [x] County-only query tested; county polygon warnings and non-polygon watches retained, intersecting forecast zones included, unrelated/contradictory geocodes rejected.
 - [x] Setup audio diagnostics perform no stream muting or restoration and yield to other Alarm-role streams; fixture tests cover foreign and concurrent diagnostic alarms.
 - [ ] Test the configured non-imitative local WAV on actual selected output hardware, without disabling independent alerts. This diagnostic does not certify genuine-warning exclusivity.
+
+- [x] Exact AOSP recording hash validated without playback; genuine-warning path rechecks current documented WEA-type eligibility, optional metadata consistency and expiry before any playback spawn.
+- [x] Diagnostic is restricted to an independently hash-pinned ordinary KDE sound, not the AOSP asset. Other alarm streams are never competitors for audio muting.
+- [ ] Independent legal review of real emergency use; copyright license does not establish authority to use WEA attention signal.
+
+- [x] Physical HDMI/DP selection now requires exact per-PCM connected jack and valid ELD; phantom paths are excluded and the user-selected allowlist remains intact.

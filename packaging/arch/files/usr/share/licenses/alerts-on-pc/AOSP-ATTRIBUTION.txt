@@ -1,0 +1,8 @@
+AOSP CellBroadcastReceiver default_tone.ogg, unmodified original:
+https://android.googlesource.com/platform/packages/apps/CellBroadcastReceiver/+/17f1a4acf0db7133581f006498a511266e58ee57/res/raw/default_tone.ogg
+Commit: 17f1a4acf0db7133581f006498a511266e58ee57
+Git blob: 4963abd649fe439082e58c121b638a80b1466896
+SHA256: 2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7
+AOSP Android.bp specifies Android-Apache-2.0 as the applicable license.
+Distributed under Apache License Version 2.0, full license text included.
+No modifications to original recording. This is not an endorsement or authorization to transmit official attention signals. Copyright licensing and legal permission to use emergency alert tones are separate.

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Alerts on PC
+Comment=Configure local severe weather alerts
+Exec=/usr/bin/alerts-on-pc-setup
+Icon=alerts-on-pc
+Terminal=true
+Categories=Utility;Accessibility;
+StartupNotify=true

@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap,fs::{self,OpenOptions},io::{self,Write},os::unix::fs::{MetadataExt,OpenOptionsExt},path::{Path,PathBuf},process::{Command,Stdio}};
 type Nodes=BTreeMap<u64,u64>;
 fn entries(d:&Value)->impl Iterator<Item=&Value>{d.as_array().into_iter().flatten()}
-fn alarm(p:&Value)->bool{p["application.id"]=="org.nwsalert.local"&&p["node.name"].as_str().is_some_and(|s|s=="nws-alert-local"||s.strip_prefix("nws-alert-local-").is_some_and(|x|!x.is_empty()&&x.bytes().all(|b|b.is_ascii_digit())&&x.parse::<usize>().is_ok_and(|n|n<32)))}
+fn alarm(p:&Value)->bool{p["media.role"].as_str().is_some_and(|s|s.eq_ignore_ascii_case("Alarm"))||p["application.id"]=="org.nwsalert.local"&&p["node.name"].as_str().is_some_and(|s|s=="nws-alert-local"||s.strip_prefix("nws-alert-local-").is_some_and(|x|!x.is_empty()&&x.bytes().all(|b|b.is_ascii_digit())&&x.parse::<usize>().is_ok_and(|n|n<32)))}
 fn props(n:&Value)->Option<&Value>{n["info"]["params"]["Props"].as_array()?.iter().find(|x|x["mute"].is_boolean()&&x["softMute"].is_boolean())}
 fn identity(n:&Value)->Option<(u64,u64)>{Some((n["id"].as_u64()?,n["info"]["props"]["object.serial"].as_u64()?))}
 fn competitors(d:&Value)->Option<Nodes>{
@@ -92,6 +92,14 @@ mod tests{
   let mut b=a.clone();b["id"]=json!(2);b["info"]["props"]["object.serial"]=json!(2);b["info"]["props"]["node.name"]=json!("nws-alert-local-1");
   let c=node(3,3,"Stream/Output/Audio","music",false,false);
   assert_eq!(competitors(&json!([a,b,c])).unwrap(),Nodes::from([(3,3)]));
+ }
+ #[test]fn independently_managed_alarm_is_never_a_competitor(){
+  let mut alarm=node(9,90,"Stream/Output/Audio","other-alert",false,false);
+  alarm["info"]["props"]["media.role"]=json!("Alarm");
+  let media=node(10,100,"Stream/Output/Audio","media",false,false);
+  let doc=json!([alarm,media]);
+  assert_eq!(competitors(&doc).unwrap(),Nodes::from([(10,100)]));
+  assert!(same_node(&doc,9,90).is_none());
  }
  #[test]fn only_active_competing_unmuted_playback_is_selected(){
   let a=json!([node(1,9,"Stream/Output/Audio","music",false,false),node(2,10,"Stream/Output/Audio","already-muted",true,false),node(3,11,"Stream/Output/Audio","already-soft",false,true),node(4,12,"Stream/Input/Audio","microphone",false,false),node(5,13,"Audio/Sink","headphones",false,false),node(6,14,"Stream/Output/Audio","nws-alert-local",false,false)]);

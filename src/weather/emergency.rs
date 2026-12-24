@@ -57,7 +57,7 @@ impl Alarm{
     }else{rx.recv().ok()};
     let Some((doc,checked))=item else{break};
     let now=crate::wall();
-    if (0.0..60.0).contains(&(now-checked)){state.accept(&doc,now);}
+    if (0.0..60.0).contains(&(now-checked)){state.accept(&doc,now,checked);}
    }
   })?;
   Ok(Self(tx,worker))
@@ -94,7 +94,7 @@ impl State{
   let result=(||{f.write_all(&serde_json::to_vec(&self.heard)?)?;f.sync_all()?;drop(f);fs::rename(&tmp,&p)})();
   if result.is_err(){let _=fs::remove_file(&tmp);}result
  }
- pub(super) fn accept(&mut self,doc:&Value,now:f64) {
+ pub(super) fn accept(&mut self,doc:&Value,now:f64,checked:f64) {
   if !self.loaded&&self.read_state().is_err(){eprintln!("Local emergency warning: unable to load deduplication state");return}
   self.heard.retain(|_,seen|seen.0>now as i64);
   for (p,id,refs) in candidates(doc,now){
@@ -104,10 +104,9 @@ impl State{
     continue
    }
    let wall=crate::wall();
-   if !(0.0..60.).contains(&(wall-now))||!eligible(p,wall){continue}
-   // Play only the locally supplied, distinct non-emergency sound file.
-   let event=p["event"].as_str().unwrap_or("Emergency weather warning");
-   if play(&self.base,event).is_ok(){
+   if !official_signal_allowed(p,checked,wall){continue}
+   // Only the fixed, hash-verified AOSP recording is eligible for actual warnings.
+   if play(&self.base,Playback::Warning{p,checked}).is_ok(){
     self.heard.insert(id,seen);
     if self.save_state().is_err(){eprintln!("Local emergency warning: deduplication persistence failed")}
     eprintln!("Local emergency warning: emergency audio playback completed");
@@ -115,14 +114,34 @@ impl State{
   }
  }
 }
-// Accept only canonical uncompressed mono WAV, 48 kHz, signed 16-bit PCM.
-fn sound(base:&Path)->io::Result<Vec<u8>> {
- let f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(base.join("alarm.wav"))?;
+// Exact AOSP recording and separate licensed ordinary diagnostic. There is
+// no user-controlled diagnostic audio path; cross-substitution fails closed.
+const OFFICIAL_HASH:&str="2418cf51fcab4b4cb1d1171f9fad9ee65f26a9866840324c22685acaf41761b7";
+const DIAGNOSTIC_HASH:&str="864b0fe1e6141f6c2a0929b27b4544021b599704818eb7e7a8728a8b4af669c4";
+const OFFICIAL_BYTES:usize=22720;
+const DIAGNOSTIC_BYTES:usize=1536044;
+fn exact_hash(data:&[u8],size:usize,expected:&str)->bool {
+ data.len()==size&&ring::digest::digest(&ring::digest::SHA256,data).as_ref().iter().map(|b|format!("{b:02x}")).collect::<String>()==expected
+}
+fn sound(base:&Path,is_test:bool)->io::Result<Vec<u8>> {
+ let (filename,size,expected)=if is_test{("diagnostic.wav",DIAGNOSTIC_BYTES,DIAGNOSTIC_HASH)}else{("alarm.ogg",OFFICIAL_BYTES,OFFICIAL_HASH)};
+ let f=OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(base.join(filename))?;
  let m=f.metadata()?;
- if !m.is_file()||m.uid()!=unsafe{libc::geteuid()}||m.nlink()!=1||m.mode()&0o777!=0o600{return Err(io::ErrorKind::InvalidData.into())}
- let mut bytes=Vec::new();f.take(20*96000+45).read_to_end(&mut bytes)?;
- validate_wav(&bytes)?;
+ if !m.is_file()||m.uid()!=unsafe{libc::geteuid()}||m.nlink()!=1||m.mode()&0o777!=0o600||m.len()!=size as u64{return Err(io::ErrorKind::InvalidData.into())}
+ let mut bytes=Vec::new();f.take((size+1) as u64).read_to_end(&mut bytes)?;
+ if !exact_hash(&bytes,size,expected){return Err(io::ErrorKind::InvalidData.into())}
+ if is_test {validate_wav(&bytes)?;}
  Ok(bytes)
+}
+fn official_signal_allowed(p:&Value,checked:f64,now:f64)->bool{
+ (0.0..60.0).contains(&(now-checked))&&eligible(p,now)&&super::visual::wea_visual(p)
+}
+#[derive(Clone,Copy)]
+enum Playback<'a>{Diagnostic,Warning{p:&'a Value,checked:f64}}
+impl Playback<'_>{
+ fn is_test(self)->bool{matches!(self,Self::Diagnostic)}
+ fn allowed(self)->bool{match self{Self::Diagnostic=>true,Self::Warning{p,checked}=>official_signal_allowed(p,checked,crate::wall())}}
+ fn event(self)->&'static str{if self.is_test(){"SETUP TEST — no emergency"}else{"Emergency weather warning"}}
 }
 fn validate_wav(b:&[u8])->io::Result<()> {
  let bad=||io::Error::from(io::ErrorKind::InvalidData);
@@ -133,8 +152,8 @@ fn validate_wav(b:&[u8])->io::Result<()> {
  if !b[44..].chunks_exact(2).any(|x|i16::from_le_bytes([x[0],x[1]]).unsigned_abs()>256){return Err(bad())}
  Ok(())
 }
-pub(super) fn validate_sound(base:&Path)->io::Result<()>{sound(base).map(|_|())}
-pub(super) fn test_audio(base:&Path)->io::Result<()>{play(base,"SETUP TEST — no emergency")}
+pub(super) fn validate_sound(base:&Path)->io::Result<()>{sound(base,false).map(|_|())}
+pub(super) fn test_audio(base:&Path)->io::Result<()>{play(base,Playback::Diagnostic)}
 fn route_ready(mute:&[u8],volume:&[u8])->bool {
  String::from_utf8_lossy(mute).contains("Mute: no")&&String::from_utf8_lossy(volume).split_whitespace().filter_map(|v|v.strip_suffix('%')).filter_map(|n|n.parse::<u32>().ok()).any(|n|n>0)
 }
@@ -147,7 +166,95 @@ pub(super) fn valid_sink_name(s:&str)->bool{!s.is_empty()&&s.len()<=256&&s.bytes
 fn volume_positive(sink:&Value)->bool{
  sink["volume"].as_object().is_some_and(|a|a.values().any(|v|v["value"].as_u64().is_some_and(|v|v>0)))
 }
-fn available_sinks(doc:&Value)->Option<Vec<String>>{
+// ALSA's ELD filenames enumerate pins/devices, not the stable PCM
+// numbers exposed by PipeWire. Read the exact ALSA per-PCM controls instead.
+fn numeric(v:&Value)->Option<u32>{
+ let n=v.as_u64().or_else(||v.as_str().and_then(|s|if !s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()){s.parse().ok()}else{None}))?;
+ u32::try_from(n).ok().filter(|n|*n<=255)
+}
+fn consistent(p:&Value,keys:&[&str])->Option<u32>{
+ let mut result=None;
+ for key in keys{
+  if let Some(v)=p.get(*key){let n=numeric(v)?;if result.is_some_and(|old|old!=n){return None}result=Some(n);}
+ }
+ result
+}
+fn pcm_address(p:&Value)->Option<(u32,u32)>{
+ let card=consistent(p,&["alsa.card","api.alsa.card","api.alsa.pcm.card"])?;
+ let device=consistent(p,&["alsa.device","api.alsa.pcm.device"])?;
+ // hw:C,D addresses are exact. hdmi:C,INDEX is a plugin profile index,
+ // not a PCM number, so do not misinterpret it.
+ if let Some(path)=p["api.alsa.path"].as_str().and_then(|v|v.strip_prefix("hw:")){
+  let (c,d)=path.split_once(',')?;
+  if c.parse::<u32>().ok()!=Some(card)||d.parse::<u32>().ok()!=Some(device){return None}
+ }
+ Some((card,device))
+}
+fn hdmi_word(s:&str)->bool{
+ let s=s.to_ascii_lowercase();s.contains("hdmi")||s.contains("displayport")||s.contains("display port")
+}
+fn display_sink(s:&Value)->bool{
+ let p=&s["properties"];
+ for v in [&s["name"],&s["active_port"],&p["alsa.name"],&p["device.profile.name"],&p["api.alsa.path"]]{
+  if v.as_str().is_some_and(hdmi_word){return true}
+ }
+ // Pro-audio sinks use generic node names. The kernel PCM info independently
+ // identifies an HDMI/DP playback device even when node labels omit HDMI.
+ pcm_address(p).is_some_and(|(c,d)|fs::read_to_string(format!("/proc/asound/card{c}/pcm{d}p/info")).ok()
+  .is_some_and(|v|v.lines().filter_map(|l|l.strip_prefix("name:").or_else(||l.strip_prefix("id:"))).any(hdmi_word)))
+}
+#[derive(Default,Clone,Copy)]
+struct DisplayPcm{jack:Option<bool>,eld:Option<bool>}
+fn display_controls(text:&str)->BTreeMap<u32,DisplayPcm>{
+ let mut out=BTreeMap::<u32,DisplayPcm>::new();
+ let mut field=None;
+ for line in text.lines(){
+  let l=line.trim();
+  if l.starts_with("numid="){
+   field=None;
+   if let Some(rest)=l.split_once(",iface=CARD,name='HDMI/DP,pcm=").map(|(_,r)|r){
+    if let Some(d)=rest.strip_suffix(" Jack'").and_then(|v|v.parse::<u32>().ok()).filter(|v|*v<=255){field=Some((d,false));}
+   }else if let Some(rest)=l.split_once(",iface=PCM,name='ELD',device=").map(|(_,r)|r){
+    if let Ok(d)=rest.parse::<u32>(){if d<=255{field=Some((d,true));}}
+   }
+  }
+  if let Some((d,eld))=field{
+   if let Some(values)=l.strip_prefix(": values="){
+    let slot=out.entry(d).or_default();
+    if eld{
+     // An unplugged output advertises zero bytes. A valid ELD starts with
+     // a nonzero ELD version and includes the 20-byte fixed ELD header.
+     let bytes=values.split(',').map(|s|s.strip_prefix("0x").and_then(|v|u8::from_str_radix(v,16).ok())).collect::<Option<Vec<_>>>();
+     let present=bytes.is_some_and(|b|b.len()>=20&&b.len()<=256&&b[0]>>3!=0);
+     slot.eld=Some(slot.eld.unwrap_or(true)&&present);
+    }else{
+     let present=values=="on";slot.jack=Some(slot.jack.unwrap_or(true)&&present);
+    }
+    field=None;
+   }
+  }
+ }
+ out
+}
+fn display_pcm_ready(controls:&BTreeMap<u32,DisplayPcm>,device:u32)->bool{
+ controls.get(&device).is_some_and(|v|v.jack==Some(true)&&v.eld==Some(true))
+}
+// A card-wide explicit disconnected ELD census can reject a phantom card,
+// but only per-PCM controls prove an individual display target is connected.
+fn card_eld_disconnected(root:&Path,card:u32)->bool{
+ let Ok(files)=fs::read_dir(root.join(format!("card{card}")))else{return false};
+ let mut found=false;
+ for entry in files{
+  let Ok(entry)=entry else{return false};
+  if !entry.file_name().to_str().is_some_and(|n|n.starts_with("eld#")){continue}
+  let Ok(data)=fs::read_to_string(entry.path())else{return false};
+  let mut present=data.lines().filter_map(|l|l.strip_prefix("monitor_present").map(str::trim));
+  if present.next()!=Some("0")||present.next().is_some(){return false}
+  found=true;
+ }
+ found
+}
+fn available_sinks(doc:&Value,mut display_ready:impl FnMut(u32,u32)->bool)->Option<Vec<String>>{
  let rows=doc.as_array()?;let mut result=Vec::new();
  for s in rows{
   let Some(name)=s["name"].as_str().filter(|v|valid_sink_name(v))else{continue};
@@ -155,17 +262,37 @@ fn available_sinks(doc:&Value)->Option<Vec<String>>{
   // Physical local audio hardware only. No network/virtual destinations;
   // a jack with unknown availability is still attempted (many wired jacks
   // cannot report insertion), while an explicitly unavailable port is not.
-  let local=(name.starts_with("alsa_output.")&&p["device.api"]=="alsa")||(name.starts_with("bluez_output.")&&p["device.api"]=="bluez5"&&p["device.bus"]=="bluetooth");
+  let alsa=name.starts_with("alsa_output.")&&p["device.api"]=="alsa";
+  let local=alsa||(name.starts_with("bluez_output.")&&p["device.api"]=="bluez5"&&p["device.bus"]=="bluetooth");
   if !local||s["mute"]!=false||!volume_positive(s){continue}
   let unavailable=s["active_port"].as_str().is_some_and(|port|s["ports"].as_array().is_some_and(|a|a.iter().any(|p|p["name"]==port&&matches!(p["availability"].as_str(),Some("not available"|"unavailable"|"no")))));
-  if !unavailable&&!result.iter().any(|v|v==name)&&result.len()<32{result.push(name.to_owned());}
+  if unavailable{continue}
+  if alsa{
+   // A generic pro-output without any trustworthy PCM identity cannot be
+   // classified as analog; don't treat an ambiguous display as physical.
+   if name.contains(".pro-output-")&&p["alsa.name"].as_str().is_none()&&pcm_address(p).is_none(){continue}
+   if display_sink(s)&&!pcm_address(p).is_some_and(|(card,device)|display_ready(card,device)){continue}
+  }
+  if !result.iter().any(|v|v==name)&&result.len()<32{result.push(name.to_owned());}
  }
  Some(result)
 }
 fn output_targets()->io::Result<Vec<String>>{
  let all=Command::new("/usr/bin/timeout").env("LC_ALL","C").args(["2s","/usr/bin/pactl","-f","json","list","sinks"]).output();
- let mut targets=all.ok().filter(|v|v.status.success()).and_then(|v|serde_json::from_slice(&v.stdout).ok()).and_then(|v|available_sinks(&v)).unwrap_or_default();
- // Fail closed if graph discovery fails or no eligible physical sink.
+ let mut cards=BTreeMap::<u32,BTreeMap<u32,DisplayPcm>>::new();
+ let mut targets=all.ok().filter(|v|v.status.success()).and_then(|v|serde_json::from_slice(&v.stdout).ok()).and_then(|v|available_sinks(&v,|card,device|{
+  if !cards.contains_key(&card){
+   if cards.len()>=8{return false}
+   let controls=if card_eld_disconnected(Path::new("/proc/asound"),card){None}else{
+    Command::new("/usr/bin/timeout").env("LC_ALL","C").args(["2s","/usr/bin/amixer","-c",&card.to_string(),"contents"]).output().ok()
+      .filter(|o|o.status.success()&&o.stdout.len()<=262144).and_then(|o|String::from_utf8(o.stdout).ok())
+   };
+   cards.insert(card,controls.as_deref().map(display_controls).unwrap_or_default());
+  }
+  cards.get(&card).is_some_and(|map|display_pcm_ready(map,device))
+ })).unwrap_or_default();
+ // Never fall back to a route rejected by physical detection. Respect the
+ // user's explicit allowlist even if no selected outputs remain.
  let area=super::AREA.get().ok_or(io::ErrorKind::InvalidData)?;
  if !area.outputs.is_empty(){targets.retain(|s|area.outputs.contains(s));}
  if targets.is_empty(){return Err(io::ErrorKind::NotConnected.into())}
@@ -211,7 +338,9 @@ fn diagnostic_clear(doc:&Value,own:&[String])->bool {
     !(p["application.id"]==TEST_APP&&p["node.name"].as_str().is_some_and(|s|own.iter().any(|x|x==s)))
  })
 }
-fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration,is_test:bool)->io::Result<()>{
+fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration,playback:Playback)->io::Result<()>{
+ if !playback.allowed(){return Err(io::ErrorKind::PermissionDenied.into())}
+ let is_test=playback.is_test();
  let app=if is_test{TEST_APP}else{REAL_APP};
  let streams:Vec<_>=targets.iter().enumerate().map(|(i,_)|if is_test{format!("nws-alert-diagnostic-{}-{i}",std::process::id())}else{format!("nws-alert-local-{i}")}).collect();
  // No Exclusive object is constructed in diagnostic mode: no mute ledger,
@@ -223,6 +352,7 @@ fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration,is_tes
  }
  let mut children=Vec::new();
  for (i,target) in targets.iter().enumerate(){
+  if !playback.allowed(){drop(children);return Err(io::ErrorKind::PermissionDenied.into())}
   if is_test&&!exclusive::graph().is_some_and(|v|diagnostic_clear(&v,&streams)){
    drop(children);return Err(io::Error::new(io::ErrorKind::Interrupted,"Diagnostic yielded to another alarm or unavailable audio graph"))
   }
@@ -261,16 +391,18 @@ fn checked_play(path:&Path,targets:&[String],base:&Path,duration:Duration,is_tes
  if complete>0&&isolated{Ok(())}else{Err(io::ErrorKind::NotConnected.into())}
 }
 
-fn play(base:&Path,event:&str)->io::Result<()>{
- let is_test=event.starts_with("SETUP TEST");
+fn play(base:&Path,playback:Playback)->io::Result<()>{
+ if !playback.allowed(){return Err(io::ErrorKind::PermissionDenied.into())}
+ let is_test=playback.is_test();
+ let event=match playback{Playback::Warning{p,..}=>p["event"].as_str().unwrap_or("Emergency weather warning"),Playback::Diagnostic=>playback.event()};
  let title=if is_test{"Audio setup test — NO EMERGENCY"}else{"Emergency weather warning"};
  if is_test {eprintln!("{title}: diagnostic will not mute any stream");}else{let _=Command::new("/usr/bin/timeout").args(["3s","/usr/bin/notify-send","--urgency=critical","--app-name=NWS Alert",title,event]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();}
  let targets=output_targets()?;
- let bytes=sound(base)?;
- let duration=Duration::from_secs_f64((bytes.len()-44) as f64/96000.);
- let path=base.join(format!(".nws-alert-{}.wav",std::process::id()));
+ let bytes=sound(base,is_test)?;
+ let (duration,ext)=if is_test{(Duration::from_secs(16),"wav")}else{(Duration::from_millis(10500),"ogg")};
+ let path=base.join(format!(".nws-alert-{}.{ext}",std::process::id()));
  let mut f=OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
- let result=(||{f.write_all(&bytes)?;f.flush()?;drop(f);checked_play(&path,&targets,base,duration,is_test)})();
+ let result=(||{f.write_all(&bytes)?;f.flush()?;drop(f);checked_play(&path,&targets,base,duration,playback)})();
  let _=fs::remove_file(path);result
 }
 
@@ -281,6 +413,24 @@ mod tests {
   let now=timestamp("2026-12-23T18:50:00Z").unwrap();
   (json!({"type":"FeatureCollection","features":[{"type":"Feature","properties":{
    "id":"test-id","event":"Tornado Warning","severity":"Extreme","urgency":"Immediate","status":"Actual","messageType":"Alert","geocode":{"UGC":["ZZC001"],"SAME":[]},"category":"Met","sender":"w-nws.webmaster@noaa.gov","certainty":"Observed","sent":"2026-12-23T18:49:00Z","effective":"2026-12-23T18:49:00Z","expires":"2026-12-23T19:00:00Z","ends":null,"references":[]}}]}),now)
+ }
+ #[test] fn official_recording_requires_actual_fresh_qualified_wea(){
+  let (mut doc,now)=fixture();
+  let p=&mut doc["features"][0]["properties"];
+  assert!(official_signal_allowed(p,now,now)); // optional WEA marker absent on valid tornado
+  p["event"]=json!("Severe Thunderstorm Warning");assert!(!official_signal_allowed(p,now,now));
+  p["parameters"]=json!({"thunderstormDamageThreat":["DESTRUCTIVE"]});assert!(official_signal_allowed(p,now,now));
+  p["event"]=json!("Wind Advisory");assert!(!official_signal_allowed(p,now,now));
+  p["event"]=json!("Tornado Warning");
+  p["parameters"]=json!({"WEAHandling":["Imminent Threat"]});
+  assert!(official_signal_allowed(p,now,now));
+  assert!(!official_signal_allowed(p,now-60.,now));
+  p["parameters"]["BLOCKCHANNEL"]=json!(["CMAS"]);assert!(!official_signal_allowed(p,now,now));
+  p["parameters"].as_object_mut().unwrap().remove("BLOCKCHANNEL");
+  p["parameters"]["WEAHandling"]=json!(["Public Safety"]);assert!(!official_signal_allowed(p,now,now));
+  p["parameters"]=json!({});assert!(official_signal_allowed(p,now,now));
+  p["status"]=json!("Test");assert!(!official_signal_allowed(p,now,now));
+  p["status"]=json!("Actual");p["event"]=json!("Tornado Watch");assert!(!official_signal_allowed(p,now,now));
  }
  #[test] fn stream_graph_rejects_notification_mute_wrong_output_and_unlinked(){
   let graph=json!([
@@ -302,8 +452,21 @@ mod tests {
   let one=mk("alsa_output.usb-headphone","alsa","usb",false,65536,"availability unknown");
   let two=mk("bluez_output.headset","bluez5","bluetooth",false,65536,"available");
   let doc=json!([one.clone(),two.clone(),one,mk("alsa_output.muted","alsa","pci",true,65536,"available"),mk("alsa_output.zero","alsa","pci",false,0,"available"),mk("alsa_output.unplugged","alsa","pci",false,65536,"not available"),mk("network_output.remote","alsa","pci",false,65536,"available"),mk("bluez_output.not-local","bluez5","network",false,65536,"available"),mk("alsa_output.invalid name","alsa","usb",false,65536,"available")]);
-  assert_eq!(available_sinks(&doc),Some(vec!["alsa_output.usb-headphone".into(),"bluez_output.headset".into()]));
-  assert_eq!(available_sinks(&Value::Null),None);
+  assert_eq!(available_sinks(&doc,|_,_|false),Some(vec!["alsa_output.usb-headphone".into(),"bluez_output.headset".into()]));
+  assert_eq!(available_sinks(&Value::Null,|_,_|false),None);
+ }
+ #[test] fn display_routes_use_exact_pcm_and_do_not_reintroduce_phantoms(){
+  let elm=(0..20).map(|i|if i==0{"0x10"}else{"0x00"}).collect::<Vec<_>>().join(",");
+  let controls=display_controls(&format!("numid=1,iface=CARD,name='HDMI/DP,pcm=3 Jack'\n  : values=on\nnumid=2,iface=PCM,name='ELD',device=3\n  : values={elm}\nnumid=7,iface=CARD,name='HDMI/DP,pcm=7 Jack'\n  : values=off\nnumid=8,iface=PCM,name='ELD',device=7\n  : values=\nnumid=9,iface=CARD,name='HDMI/DP,pcm=8 Jack'\n  : values=on\n"));
+  assert!(display_pcm_ready(&controls,3));assert!(!display_pcm_ready(&controls,7));assert!(!display_pcm_ready(&controls,8));assert!(!display_pcm_ready(&controls,99));
+  let sink=|name:&str,card:u32,device:u32|json!({"name":name,"properties":{"device.api":"alsa","alsa.name":"HDMI 0","alsa.card":card.to_string(),"api.alsa.pcm.card":card.to_string(),"alsa.device":device.to_string(),"api.alsa.path":format!("hw:{card},{device}")},"mute":false,"volume":{"front-left":{"value":65536}},"ports":[]});
+  let good=sink("alsa_output.nvidia.pro-output-3",1,3);
+  let phantom=sink("alsa_output.radeon.pro-output-3",2,3);
+  let off=sink("alsa_output.nvidia.pro-output-7",1,7);
+  let mut ambiguous=sink("alsa_output.nvidia.pro-output-8",1,8);ambiguous["properties"]["api.alsa.pcm.card"]=json!("2");
+  let analog=json!({"name":"alsa_output.usb.analog-stereo","properties":{"device.api":"alsa","alsa.name":"USB Audio"},"mute":false,"volume":{"front-left":{"value":65536}}});
+  let doc=json!([good,phantom,off,ambiguous,analog]);
+  assert_eq!(available_sinks(&doc,|c,d|c==1&&display_pcm_ready(&controls,d)),Some(vec!["alsa_output.nvidia.pro-output-3".into(),"alsa_output.usb.analog-stereo".into()]));
  }
  #[test] fn independently_verified_routes_detect_wrong_target_without_stopping_sibling(){
   let sink=|id,name|json!({"id":id,"type":"PipeWire:Interface:Node","info":{"props":{"node.name":name,"media.class":"Audio/Sink"},"params":{"Props":[{"mute":false,"softMute":false,"volume":1.0,"channelVolumes":[1.0]}]}}});
@@ -374,4 +537,11 @@ mod tests {
  assert!(!diagnostic_clear(&serde_json::json!([ours.clone(),node("other-warning","foreign.application","alarm")]),&own));
  assert!(!diagnostic_clear(&serde_json::json!([ours.clone(),node("another-diagnostic",TEST_APP,"Alarm")]),&own));
  assert!(!diagnostic_clear(&serde_json::Value::Null,&own));
+}
+
+#[test]fn exact_aosp_asset_hash_without_decoding_or_playing(){
+ for (key,size,expected) in [("AOSP_ORIGINAL_FIXTURE",OFFICIAL_BYTES,OFFICIAL_HASH),("ORDINARY_DIAGNOSTIC_FIXTURE",DIAGNOSTIC_BYTES,DIAGNOSTIC_HASH)]{
+  if let Ok(path)=std::env::var(key){let mut bytes=fs::read(path).unwrap();assert!(exact_hash(&bytes,size,expected));bytes[0]^=1;assert!(!exact_hash(&bytes,size,expected));}
+ }
+ assert!(!exact_hash(&[0;32],OFFICIAL_BYTES,OFFICIAL_HASH));assert_ne!(OFFICIAL_HASH,DIAGNOSTIC_HASH);
 }
